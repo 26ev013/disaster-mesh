@@ -1,0 +1,150 @@
+#include <SPI.h>
+#include <LoRa.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+
+#define SOS_BUTTON 27
+#define LORA_SS 5
+#define LORA_RST 14
+#define LORA_DIO0 26
+
+Adafruit_SSD1306 display(
+  SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1
+);
+
+// Give every ESP32 a different ID
+String NODE_ID = "NODE01";
+
+int sequenceNo = 0;
+const int MAX_HOPS = 3;
+
+String seen[20];
+int seenIndex = 0;
+
+bool alreadySeen(String id) {
+  for (int i = 0; i < 20; i++) {
+    if (seen[i] == id) return true;
+  }
+  seen[seenIndex] = id;
+  seenIndex = (seenIndex + 1) % 20;
+  return false;
+}
+
+void showMessage(String title, String msg) {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+
+  display.setCursor(0, 0);
+  display.println(title);
+  display.println("----------------");
+
+  display.println(msg);
+  display.display();
+}
+
+void sendSOS() {
+  sequenceNo++;
+
+  String packet = NODE_ID + "," +
+                  String(sequenceNo) + "," +
+                  String(MAX_HOPS) + "," +
+                  "SOS EMERGENCY";
+
+  LoRa.beginPacket();
+  LoRa.print(packet);
+  LoRa.endPacket();
+
+  Serial.println("SOS SENT");
+  showMessage("SOS ALERT SENT", NODE_ID);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(SOS_BUTTON, INPUT_PULLUP);
+
+  Wire.begin(21, 22);
+
+  if (!display.begin(
+      SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println("OLED ERROR");
+    while (true);
+  }
+
+  showMessage("DISASTERMESH", "Starting...");
+
+  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
+
+  if (!LoRa.begin(433E6)) {
+    showMessage("LORA ERROR", "Check connection");
+    while (true);
+  }
+
+  showMessage("DISASTERMESH", "Node Ready");
+
+  Serial.println("DISASTERMESH READY");
+}
+
+void loop() {
+
+  // SOS button detection
+  if (digitalRead(SOS_BUTTON) == LOW) {
+    sendSOS();
+    delay(500);
+  }
+
+  // Receive emergency messages
+  int packetSize = LoRa.parsePacket();
+
+  if (packetSize) {
+
+    String packet = "";
+
+    while (LoRa.available()) {
+      packet += (char)LoRa.read();
+    }
+
+    int p1 = packet.indexOf(',');
+    int p2 = packet.indexOf(',', p1 + 1);
+    int p3 = packet.indexOf(',', p2 + 1);
+
+    if (p1 < 0 || p2 < 0 || p3 < 0) return;
+
+    String sender = packet.substring(0, p1);
+    String seq = packet.substring(p1 + 1, p2);
+    int hops = packet.substring(p2 + 1, p3).toInt();
+    String message = packet.substring(p3 + 1);
+
+    String messageID = sender + ":" + seq;
+
+    if (alreadySeen(messageID)) return;
+
+    Serial.println("EMERGENCY RECEIVED");
+    Serial.println(sender);
+    Serial.println(message);
+
+    showMessage("MESSAGE RECEIVED",
+                sender + ": " + message);
+
+    // Forward message to another node
+    if (hops > 0) {
+
+      String relayPacket =
+        sender + "," + seq + "," +
+        String(hops - 1) + "," + message;
+
+      delay(random(100, 500));
+
+      LoRa.beginPacket();
+      LoRa.print(relayPacket);
+      LoRa.endPacket();
+
+      Serial.println("MESSAGE RELAYED");
+    }
+  }
+}
